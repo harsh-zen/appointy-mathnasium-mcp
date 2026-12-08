@@ -14,6 +14,9 @@ from .report_reads import REPORT_TYPES, read_report
 
 READ_TYPES = REPORT_TYPES | {
     "booking_rules",
+    "guardian_booking_restrictions",
+    "guardian_booking_defaults",
+    "location_guardians",
     "portal_settings",
     "availability_rules",
     "availability_window",
@@ -80,6 +83,37 @@ async def graphql(query, variables, *, company=None, location=None):
     if not isinstance(payload.get("data"), dict):
         raise AppointyApiError("Appointy read returned no data")
     return payload["data"]
+
+
+async def _student_booking_context(sid, location=None):
+    payload = await appointy.get_student_detail_graphql(
+        company_id=company_id(sid), student_id=sid, location_id=location
+    )
+    student = (payload.get("data") or {}).get("student")
+    if not isinstance(student, dict) or student.get("id") != sid:
+        raise ValueError("Student details could not be verified for booking lookup.")
+    return student
+
+
+def _unique_window_enrollment(student, slot):
+    from .domain import _is_open_ended_date, _parse_datetime
+
+    start = _parse_datetime(slot["startTime"])
+    end = _parse_datetime(slot["endTime"])
+    matches = set()
+    for row in student.get("enrolments") or []:
+        if not isinstance(row, dict):
+            continue
+        eid = row.get("id")
+        begins = _parse_datetime(row.get("startDate"))
+        ends = _parse_datetime(row.get("terminationDate"))
+        if (isinstance(eid, str) and eid.startswith(student["id"] + "/enr_")
+            and begins and begins <= start
+            and (_is_open_ended_date(row.get("terminationDate")) or (ends and ends >= end))):
+            matches.add(eid)
+    if len(matches) != 1:
+        raise ValueError("No unique enrollment covers the requested window. Supply enrollmentId explicitly or narrow the dates.")
+    return matches.pop()
 
 
 async def read_entity(
@@ -234,7 +268,27 @@ async def read_entity(
         and not loc
     ):
         raise ValueError(f"{entity_type} requires a location parentId or locationId.")
-    if entity_type == "booking_rules":
+    if entity_type in {"guardian_booking_restrictions", "guardian_booking_defaults", "location_guardians"}:
+        if not co:
+            raise ValueError(f"{entity_type} requires company scope.")
+        if entity_type == "location_guardians":
+            if not loc:
+                raise ValueError("location_guardians requires a location parentId or locationId.")
+            query, variables, connection = q.LOCATION_GUARDIANS, {"p": co, "l": [loc], "n": limit, "a": token}, "customers"
+        elif entity_type == "guardian_booking_restrictions":
+            if not guardian_id:
+                raise ValueError("guardian_booking_restrictions requires guardianId.")
+            gid = await full_id(guardian_id, company=co)
+            if company_id(gid) != co or not gid.split("/")[-1].startswith("cust_"):
+                raise ValueError("guardianId must identify a guardian in the selected company.")
+            query, variables = q.GUARDIAN_BOOKING_RESTRICTIONS, {"p": co, "id": gid}
+            warnings.append("Guardian record only. Missing data does not prove unlimited bookings; check company defaults separately.")
+        else:
+            if guardian_id or loc:
+                raise ValueError("guardian_booking_defaults requires company scope only, without guardianId or location.")
+            query, variables = q.GUARDIAN_BOOKING_DEFAULTS, {"p": co}
+            warnings.append("Company defaults are not proof of an existing guardian's effective limits.")
+    elif entity_type == "booking_rules":
         target = await full_id(service_id, parent=loc) if service_id else loc
         query, variables = q.BOOKING_RULES, {"p": target}
         warnings.append(
@@ -259,17 +313,20 @@ async def read_entity(
         slot = window(start, end, 7)
         if (
             not student_id
-            or not enrollment_id
             or not service_id
             or not duration
             or duration <= 0
         ):
             raise ValueError(
-                "bookable_slots requires studentId, enrollmentId, serviceId and positive durationSeconds."
+                "bookable_slots requires studentId, serviceId and positive durationSeconds."
             )
         sid = await full_id(student_id, company=co)
-        eid = enrollment_id if "/" in enrollment_id else f"{sid}/{enrollment_id}"
-        await full_id(eid)
+        if enrollment_id:
+            eid = enrollment_id if "/" in enrollment_id else f"{sid}/{enrollment_id}"
+        else:
+            eid = _unique_window_enrollment(await _student_booking_context(sid, loc), slot)
+        if not eid.startswith(sid + "/enr_") or len(eid.split("/")) != len(sid.split("/")) + 1:
+            raise ValueError("enrollmentId must belong to the selected student.")
         f = {
             "parent": loc,
             "consumerId": sid,
@@ -294,11 +351,15 @@ async def read_entity(
             "slot": window(start, end, 7),
         }
     elif entity_type == "enrollment_balance":
-        if not student_id or not guardian_id:
-            raise ValueError("enrollment_balance requires studentId and guardianId.")
+        if not student_id:
+            raise ValueError("enrollment_balance requires studentId.")
+        sid = await full_id(student_id, company=co)
+        guardian = guardian_id or (await _student_booking_context(sid)).get("primaryGuardianId")
+        if not guardian:
+            raise ValueError("No primary guardian was returned. Supply guardianId explicitly.")
         query, variables = q.ENROLLMENT_BALANCE, {
-            "s": await full_id(student_id, company=co),
-            "g": await full_id(guardian_id, company=co),
+            "s": sid,
+            "g": await full_id(guardian, company=co),
             "tz": timezone,
         }
         warnings.append(
@@ -384,13 +445,16 @@ async def read_entity(
     if connection:
         conn = data.get(connection) or {}
         items = [
-            e["node"] for e in conn.get("edges", []) if isinstance(e.get("node"), dict)
+            e["node"] for e in (conn.get("edges") or []) if isinstance(e, dict) and isinstance(e.get("node"), dict)
         ]
         page = conn.get("pageInfo") or {}
         has_more = bool(page.get("hasNextPage"))
         next_token = page.get(
             "nextOffset" if entity_type == "activity_logs" else "endCursor"
         )
+        if entity_type == "location_guardians":
+            items = [row for row in items if isinstance(row.get("id"), str)
+                     and row["id"].startswith(co + "/cust_")]
         data = {"items": items}
     elif entity_type in {"availability_window", "bookable_slots"}:
         # Appointy has no cursor for these reads; bound the response with filter-bound local continuation.
@@ -402,6 +466,15 @@ async def read_entity(
         result = data.get(field) or {}
         if entity_type == "availability_window":
             rows = result.get("openHours") or []
+            blocks = (data.get("listBlockHourRulesForCalendar") or {}).get("blockHours")
+            if not isinstance(blocks, list):
+                raise AppointyApiError("Appointy did not return calendar block data.")
+            data["listBlockHourRulesForCalendar"] = {
+                "items": blocks[:limit], "total": len(blocks), "truncated": len(blocks) > limit,
+            }
+            if len(blocks) > limit:
+                warnings.append("Calendar blocks exceeded limit; narrow the date window to see all blocks.")
+            warnings.append("Calendar blocks are separate from open-hour rules. Enrollment holds are returned by student lookup, not this location-wide read.")
         else:
             nodes = result.get("nodes") or []
             rows = [
@@ -424,7 +497,7 @@ async def read_entity(
         )
     elif cursor:
         raise ValueError("This entity type does not support pagination.")
-    if has_more and next_token is None:
+    if has_more and (next_token is None or (entity_type == "location_guardians" and next_token == token)):
         raise AppointyApiError(
             "Upstream indicated another page without a continuation token."
         )

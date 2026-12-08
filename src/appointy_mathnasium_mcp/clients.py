@@ -28,6 +28,7 @@ from .queries import (
     GRAPHQL_APP_QUERY,
     GRAPHQL_FIND_GUARDIANS_QUERY,
     GRAPHQL_FIND_STUDENTS_QUERY,
+    GRAPHQL_FIND_STUDENTS_QUERY_NO_GUARDIAN,
     GRAPHQL_STUDENT_DETAIL_QUERY,
     GRAPHQL_GUARDIAN_DETAIL_QUERY,
 )
@@ -184,6 +185,7 @@ class AppointyClient:
         parent_id: str,
         company_scope_id: str,
         first_name: Optional[str] = None,
+        last_name: Optional[str] = None,
         email: Optional[str] = None,
         phone: Optional[str] = None,
         location_ids: Optional[List[str]] = None,
@@ -196,6 +198,7 @@ class AppointyClient:
                 "parent": parent_id,
                 "first": max(1, min(limit, 100)),
                 "firstName": first_name or None,
+                "lastName": last_name or None,
                 "email": email or None,
                 "phone": phone or None,
                 "locationIds": location_ids or None,
@@ -228,33 +231,50 @@ class AppointyClient:
         limit: int = 10,
         company_scope_id: Optional[str] = None,
         location_id: Optional[str] = None,
+        after: Optional[str] = None,
     ) -> Any:
-        if not guardian_id:
+        if not guardian_id and not location_id:
             if not student_name:
                 return {"data": {"students": {"edges": []}}}
             from .support_queries import STUDENT_SEARCH
 
-            payload = await self._graphql(
-                query_id="SupportRead",
-                query=STUDENT_SEARCH,
-                variables={"g": MATHNASIUM_GROUP_ID, "q": student_name},
-            )
-            if payload.get("errors"):
-                raise AppointyApiError(
-                    "Group student search failed", payload=payload["errors"]
-                )
             import base64
             import json
 
-            encoded = (
-                (payload.get("data") or {}).get("mathnasiumSearchEntity") or {}
-            ).get("encodedData")
-            rows = json.loads(base64.b64decode(encoded)) if encoded else []
+            rows = []
+            name_parts = set(student_name.casefold().split())
+            # Group search may encode JSON null for a full name. Search its
+            # tokens before hydration; the domain layer verifies the full name.
+            for term in dict.fromkeys([student_name, *student_name.split()]):
+                payload = await self._graphql(
+                    query_id="SupportRead", query=STUDENT_SEARCH,
+                    variables={"g": MATHNASIUM_GROUP_ID, "q": term},
+                )
+                if payload.get("errors"):
+                    raise AppointyApiError(
+                        "Group student search failed", payload=payload["errors"]
+                    )
+                encoded = ((payload.get("data") or {}).get("mathnasiumSearchEntity") or {}).get("encodedData")
+                decoded = json.loads(base64.b64decode(encoded)) if encoded else None
+                if isinstance(decoded, list):
+                    rows = [
+                        row for row in decoded if isinstance(row, dict) and (
+                            term == student_name or name_parts.issubset(
+                                (" ".join(str(row.get(k) or "") for k in ("first_name", "last_name"))).casefold().split()
+                            )
+                        )
+                    ]
+                    if rows:
+                        break
             edges = []
+            seen = set()
             for row in rows:
-                sid = row.get("appointy_id", "")
-                if not sid.startswith(f"{MATHNASIUM_GROUP_ID}/"):
+                if not isinstance(row, dict):
                     continue
+                sid = row.get("appointy_id") or ""
+                if not isinstance(sid, str) or sid in seen or not sid.startswith(f"{MATHNASIUM_GROUP_ID}/"):
+                    continue
+                seen.add(sid)
                 detail = await self.get_student_detail_graphql(
                     company_id="/".join(sid.split("/")[:2]), student_id=sid
                 )
@@ -268,13 +288,15 @@ class AppointyClient:
                 if len(edges) >= limit:
                     break
             return {"data": {"students": {"edges": edges}}, "_detailsHydrated": True}
-        query = GRAPHQL_FIND_STUDENTS_QUERY
+        query = GRAPHQL_FIND_STUDENTS_QUERY if guardian_id else GRAPHQL_FIND_STUDENTS_QUERY_NO_GUARDIAN
         variables = {
             "parent": parent_id,
             "first": max(1, min(limit, 100)),
             "query": student_name or None,
-            "guardianId": guardian_id,
+            "after": after,
         }
+        if guardian_id:
+            variables["guardianId"] = guardian_id
         return await self._graphql(
             query_id="FindStudentQuery",
             query=query,

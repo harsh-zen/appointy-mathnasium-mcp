@@ -112,6 +112,7 @@ query FindGuardianQuery(
   $parent: String!
   $first: Int!
   $firstName: String
+  $lastName: String
   $email: String
   $phone: String
   $locationIds: [String!]
@@ -120,6 +121,7 @@ query FindGuardianQuery(
     parent: $parent
     first: $first
     firstName: $firstName
+    lastName: $lastName
     email: $email
     phoneNumber: $phone
     locationIds: $locationIds
@@ -200,14 +202,17 @@ query FindStudentQuery(
   $parent: String!
   $first: Int!
   $query: String
+  $after: String
   $guardianId: String
 ) {
   students(
     parent: { parent: $parent }
     first: $first
     query: $query
+    after: $after
     guardianId: { guardianId: $guardianId }
   ) {
+    pageInfo { hasNextPage endCursor }
     edges {
       node {
         id
@@ -218,6 +223,8 @@ query FindStudentQuery(
         customStudentId
         metadata
         primaryGuardianId
+        physicalCenterId
+        virtualCenterId
         studentLocationsLink {
           locationIds
           studentId
@@ -261,12 +268,15 @@ query FindStudentQuery(
   $parent: String!
   $first: Int!
   $query: String
+  $after: String
 ) {
   students(
     parent: { parent: $parent }
     first: $first
     query: $query
+    after: $after
   ) {
+    pageInfo { hasNextPage endCursor }
     edges {
       node {
         id
@@ -277,6 +287,8 @@ query FindStudentQuery(
         customStudentId
         metadata
         primaryGuardianId
+        physicalCenterId
+        virtualCenterId
         studentLocationsLink {
           locationIds
           studentId

@@ -270,6 +270,6 @@ class ReportReadTests(unittest.IsolatedAsyncioTestCase):
             t for t in await mcp.list_tools() if t.name == "mathnasium_get_entity"
         )
         props = tool.inputSchema["properties"]
-        self.assertEqual(len(props["entityType"]["enum"]), 27)
+        self.assertEqual(len(props["entityType"]["enum"]), 30)
         self.assertIn("reportMonth", props)
         self.assertIn("notificationAddress", props)

@@ -312,3 +312,27 @@ for a Radius enrollment ID. It reports observed incoming and successful-response
 balances separately from failures. It does not change the general log-search tool.
 See [enrollment sync agent instructions](ENROLLMENT_SYNC_AGENT_INSTRUCTIONS.md)
 for scope, pagination and evidence limits.
+
+### Scoped student and booking investigations
+
+- Pass `centerId` to `mathnasium_find_student` for upstream location-scoped
+  search. Follow `next_cursor` with the same filters, even if post-validation
+  drops results from a page. Unscoped name lookup still uses group search.
+- `mathnasium_find_guardian` accepts `lastName`; a single-token `name` checks
+  both first and last name inside the specified scope.
+- `enrollment_balance` can infer the primary guardian from a full student
+  ID. `bookable_slots` can infer a single enrollment covering the requested
+  dates. If ambiguous, pass `enrollmentId`; location, service, date window
+  and duration are still needed. `bookable_durations` already needs no
+  guardian or enrollment ID.
+- `availability_window` returns exception replacement slots and calendar
+  blocks separately. Use the student's enrollment holds for student-specific
+  restrictions. Review block source and status; do not assume all blocks are
+  instructor time off or all overrides are bookable.
+- `guardian_booking_restrictions` takes `companyId` and `guardianId`;
+  `guardian_booking_defaults` takes `companyId`. Read booking type and rule
+  frequency together; a missing rule is not proof of unlimited booking.
+  Defaults are separate evidence, not a substitute for the guardian record.
+- `location_guardians` takes a location `parentId`, `limit` and optional
+  `cursor`. Results include creation dates, newest first; creation date
+  alone does not prove what booking restriction was applied.
