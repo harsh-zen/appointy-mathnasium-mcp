@@ -816,17 +816,30 @@ async def _find_guardians_internal(
     )
     location_ids = [resolved_center_id] if resolved_center_id else None
 
+    surname_scope = (
+        [resolved_parent_id] if "/loc_" in resolved_parent_id else location_ids
+    )
     try:
         payload = await appointy.find_guardians_graphql(
-            parent_id=resolved_parent_id,
+            parent_id=company_scope if last_name else resolved_parent_id,
             company_scope_id=company_scope,
-            first_name=lookup_name,
+            first_name=lookup_name if first_name or not last_name else None,
+            last_name=last_name or None,
             email=_normalize_email(email) if email else None,
             phone=_normalize_phone(phone) if phone else None,
-            location_ids=location_ids,
+            location_ids=surname_scope if last_name else location_ids,
             limit=max(limit, DEFAULT_FIRST),
         )
         raw_candidates.extend(_parse_guardian_candidates(payload))
+        if normalized_name and " " not in normalized_name and not first_name and not last_name:
+            surname_payload = await appointy.find_guardians_graphql(
+                parent_id=company_scope, company_scope_id=company_scope,
+                last_name=normalized_name, location_ids=surname_scope,
+                email=_normalize_email(email) if email else None,
+                phone=_normalize_phone(phone) if phone else None,
+                limit=max(limit, DEFAULT_FIRST),
+            )
+            raw_candidates.extend(_parse_guardian_candidates(surname_payload))
     except AppointyApiError as exc:
         warnings.append(f"Guardian query failed for parent {resolved_parent_id}: {exc}")
 
@@ -997,6 +1010,7 @@ async def _find_students_internal(
     guardian_id: Optional[str],
     center_id: Optional[str],
     limit: int,
+    cursor: Optional[str] = None,
 ) -> Dict[str, Any]:
     if not any([student_name, guardian_email, guardian_id]):
         return {
@@ -1014,19 +1028,26 @@ async def _find_students_internal(
         )
 
     results: List[Dict[str, Any]] = []
-    center_hint = center_id
-    if not center_hint and student_name:
-        # no-op, keeping explicit for readability and future extension.
-        center_hint = center_id
+    from .scopes import full_id, company_id
+    from .support_reads import decode_cursor, encode_cursor
 
+    center_hint = await full_id(center_id) if center_id else None
+    if center_hint and (len(center_hint.split("/")) != 3 or not center_hint.split("/")[-1].startswith("loc_")):
+        raise ValueError("centerId must identify a configured-group location.")
+    filters = dict(studentName=student_name, guardianEmail=guardian_email,
+                   guardianId=guardian_id, centerId=center_hint, limit=limit)
+    if cursor and not center_hint:
+        raise ValueError("Student pagination requires centerId.")
+    after = decode_cursor(cursor, filters)
     try:
         payload = await appointy.find_students_graphql(
-            parent_id=MATHNASIUM_GROUP_ID or "",
+            parent_id=center_hint or MATHNASIUM_GROUP_ID or "",
             student_name=student_name,
             guardian_id=guardian_id,
-            limit=max(limit, DEFAULT_FIRST),
-            company_scope_id=None,
-            location_id=None,
+            limit=limit if center_hint else max(limit, DEFAULT_FIRST),
+            company_scope_id=company_id(center_hint) if center_hint else None,
+            location_id=center_hint,
+            after=after,
         )
     except AppointyApiError as exc:
         return {
@@ -1034,6 +1055,13 @@ async def _find_students_internal(
             "warnings": [f"Student query failed for group scope: {exc}"],
         }
 
+    if payload.get("errors"):
+        return {"matches": [], "warnings": ["Appointy rejected the student query."]}
+    connection = ((payload.get("data") or {}).get("students") or {})
+    page = connection.get("pageInfo") or {}
+    next_token = page.get("endCursor") if center_hint and page.get("hasNextPage") else None
+    if center_hint and page.get("hasNextPage") and (not next_token or next_token == after):
+        raise AppointyApiError("Appointy did not return a progressing student cursor.")
     parsed = _parse_student_candidates(payload)
     for student in parsed:
         student_id = _to_text(student.get("studentId"))
@@ -1045,7 +1073,13 @@ async def _find_students_internal(
         ):
             continue
 
+        if center_hint and _company_prefix_from_entity_id(student_id) != company_id(center_hint):
+            continue
         derived_center_ids = list(_listify(student.get("centerIds")))
+        for key in ("physicalCenterId", "virtualCenterId"):
+            cid = _to_text((student.get("_raw") or {}).get(key))
+            if cid:
+                derived_center_ids.append(cid)
         derived_center_ids.extend(
             _map_center_custom_ids_to_location_ids(
                 _listify(student.get("centerCustomIds")), context
@@ -1059,7 +1093,7 @@ async def _find_students_internal(
 
         student_guardian_ids = list(_listify(student.get("guardianIds")))
         if guardian_id and guardian_id not in student_guardian_ids:
-            student_guardian_ids.append(guardian_id)
+            continue
 
         company_scope = _company_prefix_from_entity_id(student_id)
         detail_student = student
@@ -1115,10 +1149,11 @@ async def _find_students_internal(
         warnings.append(
             "Multiple student candidates found; verify guardian and center before action."
         )
-    if not results and not warnings:
+    if not results and not warnings and not next_token:
         warnings.append("No student match found in Mathnasium group scope.")
 
-    return {"matches": results, "warnings": warnings}
+    return {"matches": results, "warnings": warnings, "has_more": bool(next_token),
+            "next_cursor": encode_cursor(next_token, filters) if next_token else None}
 
 
 async def _find_centers_internal(*, query: Optional[str], include_inactive: bool, limit: int) -> Dict[str, Any]:

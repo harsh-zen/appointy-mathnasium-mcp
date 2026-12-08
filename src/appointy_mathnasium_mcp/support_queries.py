@@ -6,7 +6,7 @@ BOOKING_RULES = "query SupportRead($p:String){serviceSetting(parent:$p){id chang
 
 PORTAL_SETTINGS = "query SupportRead($p:String){appointmentBookingFlowSetting(parent:$p){id allowBookingFromBookingPortal allowRecurringBookingAdmin allowRecurringBookingCustomer doNotAllowBookingIfOpenHourNotAvailable} bookingPortalSetting(parent:$p){id enableBookingPortal enabledLogins changeMask{paths}} customerSetting(parent:$p){id bookingType customizations{name enable}}}"
 
-AVAILABILITY_WINDOW = "query SupportRead($p:[String],$start:Timestamp,$end:Timestamp){listOpenHourRulesForAvailability(parents:$p,startTime:$start,endTime:$end,fetchActiveOnly:false){openHours{id resourceId timezone openHour{id start until capacity recurrenceSet serviceIds slot{startTime endTime}}}}}"
+AVAILABILITY_WINDOW = "query SupportRead($p:[String],$start:Timestamp,$end:Timestamp){listOpenHourRulesForAvailability(parents:$p,startTime:$start,endTime:$end,fetchActiveOnly:false){openHours{id resourceId timezone openHour{id start until capacity recurrenceSet serviceIds slot{startTime endTime} exceptions{id date exceptionDeleted builtSlot{capacity bookable serviceIds slot{startTime endTime}}}}}} listBlockHourRulesForCalendar(parents:$p,startTime:$start,endTime:$end){blockHours{id source status resourceId recurrenceSet slots{id slot{startTime endTime}}}}}"
 
 BOOKABLE_SLOTS = "query SupportRead($f:[MathnasiumFilterInput],$tz:String){mathnasiumServicesOrEmployees(filters:$f,listEmployees:false,skipValidations:false){nodes{studentId availableIds errorMessage}} mathnasiumAvailability(filters:$f,skipValidations:false,timezone:$tz){nodes{studentId errorMessage slots{slotType slot{capacity service employee enrolmentId timeSlot{startTime endTime}}}}}}"
 
@@ -49,3 +49,8 @@ MONTHLY_UTILIZATION = "query SupportRead($p:String,$date:Timestamp,$tz:String,$n
 OVERBOOKING_REPORT = "query SupportRead($p:String,$date:Timestamp){mathnasiumOverBookingReport(parent:$p,date:$date){total downloadLimit nodes{id enrolmentId appointmentDate{startTime endTime} bookingDate bookedByAdmin sessionName sessionDuration studentData{studentId}}}}"
 
 NOTIFICATION_HISTORY = "query SupportRead($p:String,$start:Timestamp,$end:Timestamp,$address:String,$n:Int,$o:Int){notificationReport(parent:$p,channelType:EMAIL,startTime:$start,endTime:$end,notificationAddress:$address,limit:$n,offset:$o){total downloadLimit edges{node{id actualEventId description channelType notificationAddress sentOn sentFor recipientType triggeredBy{userId}}}pageInfo{hasNextPage nextOffset}}}"
+
+RESTRICTION_FIELDS = "bookingType limitRestrictions{allowedBookingsInDuration frequency type frequencyInfo{startDay monthDate startMonth} interval{startTime endTime}}"
+GUARDIAN_BOOKING_RESTRICTIONS = "query SupportRead($p:String,$id:String){consumerRestriction(parent:$p,consumerId:$id){id consumerOverridden consumerRestrictionLevel " + RESTRICTION_FIELDS + "}}"
+GUARDIAN_BOOKING_DEFAULTS = "query SupportRead($p:String){customerSetting(parent:$p){id customerOverridden " + RESTRICTION_FIELDS + "}}"
+LOCATION_GUARDIANS = "query SupportRead($p:String,$l:[String!],$n:Int,$a:String){customers(parent:$p,locationIds:$l,sortBy:CreatedOn,direction:Descending,first:$n,after:$a,accessContact:true){edges{node{id firstName lastName createdOn}}pageInfo{hasNextPage endCursor}}}"

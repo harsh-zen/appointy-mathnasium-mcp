@@ -7,3 +7,5 @@
 - Add production-key-verified monthly utilization, overbooking and EMAIL send-history report reads with bounded scope, pagination, strict filters and agent usage instructions.
 
 - Add a scoped enrollment PUT log read that separates incoming balances, successful response balances and failures.
+
+- Fix scoped student and surname lookups; expose booking restrictions, availability exceptions, calendar blocks and newest guardians.

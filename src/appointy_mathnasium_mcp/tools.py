@@ -77,8 +77,9 @@ async def mathnasium_find_student(
     studentName: Annotated[Optional[str], Field(description="Student full or partial name. Student lookup is group-scoped and does not require company/location first.")] = None,
     guardianEmail: Annotated[Optional[str], Field(description="Weak hint only. Appointy group student search cannot reliably filter by guardian email without guardianId, so prefer guardianId.")] = None,
     guardianId: Annotated[Optional[str], Field(description="Appointy guardian/customer id to filter linked students.")] = None,
-    centerId: Annotated[Optional[str], Field(description="Optional center/location id to narrow returned students by center linkage.")] = None,
+    centerId: Annotated[Optional[str], Field(description="Optional center/location ID; searches this location upstream before paging.")] = None,
     limit: Annotated[int, Field(description="Maximum student matches to return, capped at 50.", ge=1, le=50)] = 10,
+    cursor: Annotated[Optional[str], Field(description="Student next_cursor with the same center and filters.")] = None,
 ) -> Dict[str, Any]:
     """Find students and enrollment state by student/guardian/center hints."""
     config_error = require_config()
@@ -91,6 +92,7 @@ async def mathnasium_find_student(
             guardian_id=guardianId,
             center_id=centerId,
             limit=max(1, min(limit, 50)),
+            cursor=cursor,
         )
     except Exception as exc:
         return {"matches": [], "warnings": [f"Unexpected error in student lookup: {exc}"]}
@@ -129,6 +131,9 @@ async def mathnasium_get_entity(
             "location_settings",
             "apps",
             "booking_rules",
+            "guardian_booking_restrictions",
+            "guardian_booking_defaults",
+            "location_guardians",
             "portal_settings",
             "availability_rules",
             "availability_window",
@@ -195,12 +200,12 @@ async def mathnasium_get_entity(
     guardianId: Annotated[
         Optional[str],
         Field(
-            description="Confirmed guardian ID, required with studentId for enrollment_balance."
+            description="Guardian ID for guardian_booking_restrictions. Optional for enrollment_balance; defaults to the student's primary guardian."
         ),
     ] = None,
     enrollmentId: Annotated[
         Optional[str],
-        Field(description="Confirmed enrollment ID, required for bookable_slots."),
+        Field(description="Optional enrollment ID for bookable_slots; required if no single enrollment covers the requested dates."),
     ] = None,
     serviceId: Annotated[
         Optional[str],
@@ -278,7 +283,7 @@ async def mathnasium_get_entity(
         Field(description="Unsupported legacy argument. Always rejected; use entityType and activity eventIds/displayEventName instead."),
     ] = None,
 ) -> Dict[str, Any]:
-    """Read exact scoped entities and verified support configuration. booking_rules: location/service policies; portal_settings: booking toggles; availability_rules/window: configured hours; bookable_slots/durations: student/enrollment/service date checks; enrollment_balance: remaining-bookable buckets (not usage history); recurring_series: seed appointment entityId; attendance_statuses: configured no-show etc; activity_logs: bounded audit evidence; guardian_profile/student_audit: timezone/timestamps; record_metadata: company/location AutoInvites; instructor_services: assignments; consumer_appointment_count: undated count; radius_student: current wrapper projection, not sync history; monthly_utilization: raw allowance/booked-month buckets; overbooking_report: upstream monthly overbooking rows; notification_history: EMAIL send events over <=24h, not delivery status. No writes or authoritative full-reason diagnosis."""
+    """Read exact scoped entities and verified support configuration. booking_rules: location/service policies; guardian_booking_restrictions: guardianId and company; guardian_booking_defaults: companyId; location_guardians: newest guardians by location with cursor; portal_settings: booking toggles; availability_rules/window: configured hours; bookable_slots/durations: student/enrollment/service date checks; enrollment_balance: remaining-bookable buckets (not usage history); recurring_series: seed appointment entityId; attendance_statuses: configured no-show etc; activity_logs: bounded audit evidence; guardian_profile/student_audit: timezone/timestamps; record_metadata: company/location AutoInvites; instructor_services: assignments; consumer_appointment_count: undated count; radius_student: current wrapper projection, not sync history; monthly_utilization: raw allowance/booked-month buckets; overbooking_report: upstream monthly overbooking rows; notification_history: EMAIL send events over <=24h, not delivery status. No writes or authoritative full-reason diagnosis."""
     config_error = require_config()
     if config_error:
         return config_error
